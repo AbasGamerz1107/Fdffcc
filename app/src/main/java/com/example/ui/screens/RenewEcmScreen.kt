@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
@@ -46,7 +45,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -62,15 +60,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.protocol.EcmRenewMode
 import com.example.protocol.EcuConnectionStage
 import com.example.protocol.HondaEcmCatalog
 import com.example.protocol.HondaEcuVendor
+import com.example.protocol.HondaKeylessSpec
 import com.example.protocol.RenewStepItem
 import com.example.protocol.RenewStepStatus
 import com.example.ui.ScannerUiState
@@ -87,6 +84,10 @@ fun RenewEcmScreen(
     onSelectVendor: (HondaEcuVendor) -> Unit,
     onSelectMode: (EcmRenewMode) -> Unit,
     onReadEcmId: () -> Unit,
+    onManualHexInputChange: (String) -> Unit,
+    onConvertManualHex: () -> Unit,
+    onClearManualHex: () -> Unit,
+    onSelectKeylessSpec: (HondaKeylessSpec) -> Unit,
     onRunPreCheck: () -> Unit,
     onStartRenew: () -> Unit,
     onResetRenewStatus: () -> Unit,
@@ -287,11 +288,23 @@ fun RenewEcmScreen(
             }
         }
 
-        // Dedicated Read ID ECM Card
+        // Dedicated Read ID ECM & 9-Digit Smart Key Card
         item {
             ReadIdEcmCard(
                 uiState = uiState,
                 onReadEcmId = onReadEcmId,
+                onManualHexInputChange = onManualHexInputChange,
+                onConvertManualHex = onConvertManualHex,
+                onClearManualHex = onClearManualHex,
+                modifier = Modifier.widthIn(max = 820.dp),
+            )
+        }
+
+        // Complete Honda Keyless (Keihin & Shindengen) Specifications Catalog
+        item {
+            KeylessSpecsCatalogCard(
+                selectedSpecId = renewState.selectedKeylessSpecId,
+                onSelectKeylessSpec = onSelectKeylessSpec,
                 modifier = Modifier.widthIn(max = 820.dp),
             )
         }
@@ -801,229 +814,5 @@ private fun RenewConfirmDialog(
             }
         },
     )
-}
-
-@Composable
-private fun ReadIdEcmCard(
-    uiState: ScannerUiState,
-    onReadEcmId: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val renewState = uiState.ecmRenew
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
-    var copiedFeedback by remember { mutableStateOf(false) }
-
-    val displayedEcuId = renewState.readEcuIdText ?: uiState.ecuId
-    val hasIdentityData = !displayedEcuId.isNullOrBlank() ||
-        !renewState.readSmartKeyEcmId.isNullOrBlank() ||
-        !renewState.ecuRawIdHex.isNullOrBlank()
-
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = CardDefaults.outlinedCardBorder(),
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.QrCodeScanner,
-                        contentDescription = "Read ID ECM",
-                        tint = TelemetryCyan,
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Read ID ECM & Smart Key",
-                            style = MaterialTheme.typography.titleMedium,
-                        )
-                        Text(
-                            text = "Baca ROM Part Number ECM (72 05 71 00) & status ECMID (0xD0)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-                Button(
-                    onClick = onReadEcmId,
-                    enabled = !renewState.isRunning && !renewState.isReadingId && !renewState.isPreChecking,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary,
-                        contentColor = MaterialTheme.colorScheme.onSecondary,
-                    ),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("renew_read_id_button"),
-                ) {
-                    if (renewState.isReadingId) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onSecondary,
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Filled.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (renewState.isReadingId) "Membaca..." else "Read ID")
-                }
-            }
-
-            if (hasIdentityData) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ID ROM / Part Number ECM",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = displayedEcuId ?: "--",
-                                style = MonoMetricMedium,
-                                color = TelemetryCyan,
-                            )
-                        }
-                        if (!displayedEcuId.isNullOrBlank()) {
-                            IconButton(
-                                onClick = {
-                                    clipboard.setText(AnnotatedString(displayedEcuId))
-                                    copiedFeedback = true
-                                },
-                                modifier = Modifier.testTag("copy_ecm_id_button"),
-                            ) {
-                                Icon(
-                                    imageVector = if (copiedFeedback) Icons.Filled.CheckCircle else Icons.Filled.ContentCopy,
-                                    contentDescription = "Salin ID ECM",
-                                    tint = if (copiedFeedback) HealthyEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-
-                    if (!renewState.readSmartKeyEcmId.isNullOrBlank()) {
-                        val isVirgin = renewState.isSmartKeyVirgin == true
-                        val statusColor = if (isVirgin) HealthyEmerald else DiagnosticAmber
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Status / ECMID Smart Key (Table 0xD0)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = renewState.readSmartKeyEcmId,
-                                    style = MonoCodeStyle,
-                                    color = statusColor,
-                                )
-                            }
-                            Surface(
-                                color = statusColor.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(6.dp),
-                            ) {
-                                Text(
-                                    text = if (isVirgin) "VIRGIN" else "TERDAFTAR",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
-                    }
-
-                    if (!renewState.detectedPartPrefix.isNullOrBlank() || !renewState.ecuRawIdHex.isNullOrBlank()) {
-                        Text(
-                            text = buildString {
-                                if (!renewState.detectedPartPrefix.isNullOrBlank()) {
-                                    append("Prefix: ${renewState.detectedPartPrefix}")
-                                }
-                                if (!renewState.readEcuModelHint.isNullOrBlank()) {
-                                    if (isNotEmpty()) append(" • ")
-                                    append(renewState.readEcuModelHint)
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-
-                    if (!renewState.ecuRawIdHex.isNullOrBlank()) {
-                        Text(
-                            text = "RX ID: ${renewState.ecuRawIdHex}",
-                            style = MonoCodeStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    if (!renewState.readEcuStatusRawHex.isNullOrBlank()) {
-                        Text(
-                            text = "RX 0xD0: ${renewState.readEcuStatusRawHex}",
-                            style = MonoCodeStyle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            AnimatedVisibility(visible = !renewState.readIdMessage.isNullOrBlank()) {
-                Column {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Info,
-                                contentDescription = null,
-                                tint = TelemetryCyan,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = renewState.readIdMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 

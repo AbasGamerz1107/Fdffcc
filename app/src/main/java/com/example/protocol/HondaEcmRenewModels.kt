@@ -73,11 +73,21 @@ data class EcmRenewUiState(
     val ecuRawIdHex: String? = null,
     val readEcuIdText: String? = null,
     val readSmartKeyEcmId: String? = null,
+    val readSmartKeyTag9Digits: String? = null,
+    val readSmartKeyTag9Formatted: String? = null,
+    val readSmartKeyAltTag9: String? = null,
+    val readSmartKeyEncoding: String? = null,
+    val readSmartKeySourceTable: String? = null,
+    val readSmartKeyVendorUsed: HondaEcuVendor? = null,
     val isSmartKeyVirgin: Boolean? = null,
     val readEcuModelHint: String? = null,
     val readEcuStatusRawHex: String? = null,
     val readIdTimestampMs: Long? = null,
     val readIdMessage: String? = null,
+    val selectedKeylessSpecId: String? = null,
+    val manualHexInput: String = "",
+    val manualHexResult: HondaKLineProtocol.SmartKeyEcmIdInfo? = null,
+    val manualHexError: String? = null,
     val smartKeyReady: Boolean? = null,
     val preCheckBatteryOk: Boolean? = null,
     val preCheckEngineOffOk: Boolean? = null,
@@ -130,16 +140,21 @@ object HondaEcmCatalog {
     )
 
     val knownPrefixes = listOf(
-        EcmFamilyInfo("K2F", "Scoopy eSP+ / Prestige", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
-        EcmFamilyInfo("K1Z", "PCX 160 / ADV 160", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
-        EcmFamilyInfo("K2S", "Vario 160 ABS/CBS", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
-        EcmFamilyInfo("K3V", "Stylo 160", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K2F", "Scoopy Prestige / Stylish Keyless", HondaEcuVendor.KEIHIN_PGM_FI, true),
+        EcmFamilyInfo("K2V", "Vario 125 Smart Key", HondaEcuVendor.KEIHIN_PGM_FI, true),
+        EcmFamilyInfo("K1Z", "PCX 160 / e:HEV Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K2S", "Vario 160 ABS/CBS Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K3V", "Stylo 160 Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K0WL", "ADV 160 Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K0W", "ADV 150 / ADV 160 Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K0B", "Forza 250 Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K77", "SH150i Keyless", HondaEcuVendor.SHINDENGEN_PGM_FI, true),
+        EcmFamilyInfo("K0G", "Super Cub C125 / Monkey Keyless", HondaEcuVendor.KEIHIN_PGM_FI, true),
         EcmFamilyInfo("K0J", "Genio / BeAT Deluxe eSP", HondaEcuVendor.SHINDENGEN_PGM_FI, false),
-        EcmFamilyInfo("K1A", "BeAT Street / Pop eSP", HondaEcuVendor.SHINDENGEN_PGM_FI, false),
-        EcmFamilyInfo("K59", "Vario 150 eSP", HondaEcuVendor.KEIHIN_PGM_FI, true),
+        EcmFamilyInfo("K1A", "BeAT Deluxe Smart Key (2024+) / Street", HondaEcuVendor.KEIHIN_PGM_FI, true),
+        EcmFamilyInfo("K59", "Vario 150 eSP Keyless", HondaEcuVendor.KEIHIN_PGM_FI, true),
         EcmFamilyInfo("K60", "Vario 125 eSP", HondaEcuVendor.KEIHIN_PGM_FI, true),
-        EcmFamilyInfo("K97", "PCX 150 Lokal", HondaEcuVendor.KEIHIN_PGM_FI, true),
-        EcmFamilyInfo("K0W", "ADV 150", HondaEcuVendor.KEIHIN_PGM_FI, true),
+        EcmFamilyInfo("K97", "PCX 150 Lokal Keyless", HondaEcuVendor.KEIHIN_PGM_FI, true),
         EcmFamilyInfo("K81", "BeAT eSP / Eco", HondaEcuVendor.KEIHIN_PGM_FI, false),
         EcmFamilyInfo("K44", "BeAT FI / Scoopy FI", HondaEcuVendor.KEIHIN_PGM_FI, false),
         EcmFamilyInfo("K15", "CB150R / CBR150R", HondaEcuVendor.KEIHIN_PGM_FI, false),
@@ -155,30 +170,34 @@ object HondaEcmCatalog {
         }
         return when (selectedModel) {
             HondaBikeModel.PCX_ADV_STYLO -> EcmFamilyInfo(
-                "K1Z/K2S",
+                "K1Z/K0W/K3V",
                 selectedModel.displayName,
                 HondaEcuVendor.SHINDENGEN_PGM_FI,
                 true,
             )
             HondaBikeModel.VARIO_125_150_160 -> EcmFamilyInfo(
-                "K59/K60/K2S",
+                "K59/K2V/K2S",
                 selectedModel.displayName,
                 HondaEcuVendor.KEIHIN_PGM_FI,
                 true,
             )
             HondaBikeModel.BEAT_SCOOPY_GENIO -> EcmFamilyInfo(
-                "K0J/K81/K2F",
+                "K2F/K1A/K0J",
                 selectedModel.displayName,
-                HondaEcuVendor.SHINDENGEN_PGM_FI,
+                HondaEcuVendor.KEIHIN_PGM_FI,
                 true,
             )
             HondaBikeModel.CBR150R_CB150R_SONIC,
             HondaBikeModel.CRF_150L_250L,
             HondaBikeModel.CBR250RR_FORZA,
             -> EcmFamilyInfo(
-                "PGM-FI",
+                if (selectedModel == HondaBikeModel.CBR250RR_FORZA) "K0B/K64" else "PGM-FI",
                 selectedModel.displayName,
-                HondaEcuVendor.KEIHIN_PGM_FI,
+                if (selectedModel == HondaBikeModel.CBR250RR_FORZA) {
+                    HondaEcuVendor.SHINDENGEN_PGM_FI
+                } else {
+                    HondaEcuVendor.KEIHIN_PGM_FI
+                },
                 selectedModel == HondaBikeModel.CBR250RR_FORZA,
             )
         }

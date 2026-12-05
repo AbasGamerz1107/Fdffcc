@@ -24,28 +24,41 @@ class HondaEcmRenewRunner(
         val success: Boolean,
         val ecuIdText: String?,
         val ecuRawHex: String?,
+        val smartKeyInfo: HondaKLineProtocol.SmartKeyEcmIdInfo?,
         val smartKeyEcmId: String?,
         val isSmartKeyVirgin: Boolean?,
         val statusRawHex: String?,
         val familyInfo: HondaEcmCatalog.EcmFamilyInfo?,
+        val effectiveVendor: HondaEcuVendor,
+        val matchedSpec: HondaKeylessSpec?,
         val summaryMessage: String,
     )
 
     suspend fun readEcmIdentity(
         selectedModel: HondaBikeModel,
         runFastInitIfNeeded: Boolean,
+        selectedVendor: HondaEcuVendor = HondaEcuVendor.AUTO_DETECT,
     ): ReadIdOutcome {
         if (runFastInitIfNeeded) {
             val initRes = sendFastInit()
             if (initRes.isFailure) {
+                val fallbackFamily = HondaEcmCatalog.identify(null, selectedModel)
+                val fallbackVendor = if (selectedVendor != HondaEcuVendor.AUTO_DETECT) {
+                    selectedVendor
+                } else {
+                    fallbackFamily?.vendor ?: HondaEcuVendor.KEIHIN_PGM_FI
+                }
                 return ReadIdOutcome(
                     success = false,
                     ecuIdText = null,
                     ecuRawHex = null,
+                    smartKeyInfo = null,
                     smartKeyEcmId = null,
                     isSmartKeyVirgin = null,
                     statusRawHex = null,
-                    familyInfo = HondaEcmCatalog.identify(null, selectedModel),
+                    familyInfo = fallbackFamily,
+                    effectiveVendor = fallbackVendor,
+                    matchedSpec = HondaKeylessSpecsCatalog.findMatchingSpec(null, selectedModel, fallbackVendor),
                     summaryMessage = initRes.exceptionOrNull()?.message ?: "Gagal mengirim sinyal Fast-Init ke ECM.",
                 )
             }
@@ -72,36 +85,69 @@ class HondaEcmRenewRunner(
 
         val parsedId = ecuIdResp?.let { HondaKLineProtocol.parseEcuIdResponse(it) }
         val rawIdHex = ecuIdResp?.let { HondaKLineProtocol.formatHex(it) }
-
-        delay(30)
-        val statusReq = HondaKLineProtocol.buildReadEcmStatusFrame()
-        val statusResp = transact(statusReq, "Read ID ECM: Baca Status Smart Key (72 05 71 D0)", 240)
-        val smartKeyInfo = statusResp?.let { HondaKLineProtocol.parseEcmSmartKeyIdResponse(it) }
-        val statusRawHex = statusResp?.let { HondaKLineProtocol.formatHex(it) }
-
         val family = HondaEcmCatalog.identify(parsedId, selectedModel)
-        val success = ecuIdResp != null || statusResp != null
+        val effectiveVendor = when (selectedVendor) {
+            HondaEcuVendor.AUTO_DETECT -> family?.vendor ?: HondaEcuVendor.KEIHIN_PGM_FI
+            else -> selectedVendor
+        }
+        val matchedSpec = HondaKeylessSpecsCatalog.findMatchingSpec(parsedId, selectedModel, effectiveVendor)
 
-        val summary = if (success) {
-            buildString {
-                append("Read ID ECM berhasil: ")
-                append(parsedId ?: rawIdHex ?: "ECM Terdeteksi")
-                if (smartKeyInfo != null) {
-                    append(if (smartKeyInfo.isVirgin) " • Status: VIRGIN" else " • ECMID Smart Key terbaca")
+        // Unlock extended session for reading Smart Key ECMID memory on Keihin (0xF1) & Shindengen (0xF2)
+        delay(30)
+        val extReq = HondaKLineProtocol.buildExtendedSessionFrame(effectiveVendor)
+        transact(extReq, "Read ID ECM: Extended Session (${effectiveVendor.displayName})", 220)
+
+        val candidateTables = listOf(
+            0xD0.toByte() to "Table 0xD0 (ECMID Utama)",
+            0xD1.toByte() to "Table 0xD1 (ECMID Smart Key Alt)",
+            0xD2.toByte() to "Table 0xD2 (Key Tag Memori)",
+            0x20.toByte() to "Table 0x20 (Smart Key ID Legacy)",
+        )
+
+        var statusResp: ByteArray? = null
+        var smartKeyInfo: HondaKLineProtocol.SmartKeyEcmIdInfo? = null
+        var lastRawStatusHex: String? = null
+
+        for ((tableId, label) in candidateTables) {
+            delay(30)
+            val req = HondaKLineProtocol.buildReadSmartKeyTableFrame(tableId)
+            val resp = transact(req, "Read ID Smart Key: $label", 240)
+            if (resp != null) {
+                lastRawStatusHex = HondaKLineProtocol.formatHex(resp)
+                val parsedKey = HondaKLineProtocol.parseEcmSmartKeyIdResponse(resp)
+                if (parsedKey != null) {
+                    statusResp = resp
+                    smartKeyInfo = parsedKey
+                    break
                 }
             }
-        } else {
-            "Tidak ada balasan saat Read ID ECM. Pastikan kunci kontak ON, kabel K-Line terhubung, dan adapter FTDI aktif."
+        }
+
+        val statusRawHex = statusResp?.let { HondaKLineProtocol.formatHex(it) } ?: lastRawStatusHex
+        val success = ecuIdResp != null || smartKeyInfo != null
+
+        val summary = when {
+            smartKeyInfo != null && smartKeyInfo.isVirgin ->
+                "Read ID ECM selesai (${parsedId ?: effectiveVendor.displayName}) • Memori Smart Key berstatus VIRGIN (belum ada ID Tag 9 angka tersimpan)."
+            smartKeyInfo != null ->
+                "ID Tag Smart Key 9 Angka terbaca: ${smartKeyInfo.keyTag9Formatted} (${effectiveVendor.displayName}, ${smartKeyInfo.sourceTableHex}) — siap untuk daftar ulang remote baru."
+            ecuIdResp != null ->
+                "ID ROM ECM terbaca (${parsedId ?: rawIdHex}), namun tabel ID Smart Key (0xD0/0xD1/0xD2/0x20) tidak merespons. Pastikan tipe motor Keyless & kunci kontak ON."
+            else ->
+                "Tidak ada balasan saat Read ID ECM & Smart Key. Pastikan kunci kontak ON, kabel K-Line terhubung, dan adapter FTDI aktif."
         }
 
         return ReadIdOutcome(
             success = success,
             ecuIdText = parsedId,
             ecuRawHex = rawIdHex,
+            smartKeyInfo = smartKeyInfo,
             smartKeyEcmId = smartKeyInfo?.formattedId,
             isSmartKeyVirgin = smartKeyInfo?.isVirgin,
             statusRawHex = statusRawHex,
             familyInfo = family,
+            effectiveVendor = effectiveVendor,
+            matchedSpec = matchedSpec,
             summaryMessage = summary,
         )
     }

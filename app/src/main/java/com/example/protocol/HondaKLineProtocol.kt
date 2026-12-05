@@ -68,9 +68,13 @@ object HondaKLineProtocol {
         -> appendChecksum(byteArrayOf(0x72, 0x05, 0x00, 0xF1.toByte()))
     }
 
-    /** Read ECM / Smart Key pairing status table (0xD0). */
+    /** Read ECM / Smart Key pairing status table (0xD0 primary, 0xD1/0xD2/0x20 fallback). */
     fun buildReadEcmStatusFrame(): ByteArray =
-        appendChecksum(byteArrayOf(0x72, 0x05, 0x71, 0xD0.toByte()))
+        buildReadSmartKeyTableFrame(0xD0.toByte())
+
+    /** Read Smart Key ECMID memory table by table ID (0xD0, 0xD1, 0xD2, 0x20). */
+    fun buildReadSmartKeyTableFrame(tableId: Byte): ByteArray =
+        appendChecksum(byteArrayOf(0x72, 0x05, 0x71, tableId))
 
     /**
      * Builds Honda K-Line ECM Renew / Virginize / Reset command frame according to
@@ -152,33 +156,186 @@ object HondaKLineProtocol {
     }
 
     data class SmartKeyEcmIdInfo(
-        val formattedId: String,
-        val isVirgin: Boolean,
-    )
+        val keyTag9Digits: String,
+        val keyTag9Formatted: String,
+        val rawHex: String,
+        val encodingLabel: String,
+        val alternateKeyTag9: String? = null,
+        val sourceTableHex: String = "0xD0",
+        val isVirgin: Boolean = false,
+    ) {
+        val formattedId: String
+            get() = if (isVirgin) "VIRGIN ($rawHex)" else keyTag9Formatted
+    }
+
+    fun formatSmartKeyTag9(digits9: String): String {
+        val clean = digits9.filter { it.isDigit() }.padStart(9, '0').takeLast(9)
+        return "${clean.substring(0, 3)} ${clean.substring(3, 6)} ${clean.substring(6, 9)}"
+    }
 
     /**
-     * Parses Honda K-Line ECM / Smart Key pairing status frame (Table 0xD0).
+     * Parses Honda K-Line ECM / Smart Key ID Tag response frame (Tables 0xD0, 0xD1, 0xD2, 0x20).
+     * Decodes stored ECMID bytes into the 9-digit Smart Key ID Tag used for emergency start
+     * and registering a new remote when original remotes are lost.
      * All-0xFF or all-0x00 payload indicates a Virgin / unregistered ECM.
      */
     fun parseEcmSmartKeyIdResponse(frame: ByteArray): SmartKeyEcmIdInfo? {
         if (frame.size < 6 || !verifyChecksum(frame)) return null
         val serviceByte = frame[2].toInt() and 0xFF
         if (serviceByte == 0x7F) return null
+        val tableId = frame[3].toInt() and 0xFF
         val payload = frame.copyOfRange(4, frame.size - 1)
+        return decodeSmartKeyPayloadToTag9(
+            payload = payload,
+            sourceTableHex = "0x%02X".format(tableId),
+        )
+    }
+
+    /**
+     * Decodes raw ECM memory bytes (from K-Line response or manual hex dump) into
+     * a 9-digit Honda Smart Key ID Tag.
+     */
+    fun decodeManualHexToSmartKeyTag9(hexInput: String): SmartKeyEcmIdInfo? {
+        val bytes = parseHexString(hexInput) ?: return null
+        return decodeSmartKeyPayloadToTag9(bytes, sourceTableHex = "Manual Hex2ID")
+    }
+
+    fun decodeSmartKeyPayloadToTag9(
+        payload: ByteArray,
+        sourceTableHex: String = "0xD0",
+    ): SmartKeyEcmIdInfo? {
         if (payload.isEmpty()) return null
+        val rawHex = formatHex(payload)
 
         val allZero = payload.all { (it.toInt() and 0xFF) == 0x00 }
         val allFf = payload.all { (it.toInt() and 0xFF) == 0xFF }
         if (allZero || allFf) {
             return SmartKeyEcmIdInfo(
-                formattedId = "VIRGIN (${formatHex(payload)})",
+                keyTag9Digits = "VIRGIN",
+                keyTag9Formatted = "VIRGIN ($rawHex)",
+                rawHex = rawHex,
+                encodingLabel = "Memori Kosong (Belum Ada ID Tag)",
+                sourceTableHex = sourceTableHex,
                 isVirgin = true,
             )
         }
+
+        // 1. Check ASCII 9-digit sequence (e.g. "012345678" or "*012345678*")
+        val allPrintable = payload.all {
+            val c = it.toInt() and 0xFF
+            c == 0x00 || c == 0x20 || c in 0x2A..0x7E
+        }
+        if (allPrintable) {
+            val asciiDigits = buildString {
+                for (b in payload) {
+                    val c = b.toInt() and 0xFF
+                    if (c in '0'.code..'9'.code) append(c.toChar())
+                }
+            }
+            if (asciiDigits.length >= 9) {
+                val tag9 = asciiDigits.takeLast(9)
+                return SmartKeyEcmIdInfo(
+                    keyTag9Digits = tag9,
+                    keyTag9Formatted = formatSmartKeyTag9(tag9),
+                    rawHex = rawHex,
+                    encodingLabel = "ASCII 9-Angka",
+                    sourceTableHex = sourceTableHex,
+                    isVirgin = false,
+                )
+            }
+        }
+
+        // 2. Check 5-byte Packed BCD (9 decimal nibbles + optional 0xF/0x0 pad)
+        if (payload.size == 5) {
+            val nibbles = buildList {
+                for (b in payload) {
+                    val v = b.toInt() and 0xFF
+                    add((v ushr 4) and 0x0F)
+                    add(v and 0x0F)
+                }
+            }
+            val first9Decimal = nibbles.take(9).all { it in 0..9 }
+            val lastNibblePad = nibbles[9] in 0..9 || nibbles[9] == 0x0F
+            val firstNibblePad = nibbles[0] == 0x00 || nibbles[0] == 0x0F
+            val last9Decimal = nibbles.drop(1).all { it in 0..9 }
+
+            val bcdTag = when {
+                first9Decimal && nibbles[9] == 0x0F -> nibbles.take(9).joinToString("")
+                firstNibblePad && last9Decimal -> nibbles.drop(1).joinToString("")
+                first9Decimal && lastNibblePad -> nibbles.take(9).joinToString("")
+                else -> null
+            }
+            if (bcdTag != null) {
+                val altBeBytes = payload.copyOfRange(0, 4)
+                val altVal = bytesToUInt32BigEndian(altBeBytes) % 1_000_000_000L
+                val altStr = "%09d".format(altVal)
+                return SmartKeyEcmIdInfo(
+                    keyTag9Digits = bcdTag,
+                    keyTag9Formatted = formatSmartKeyTag9(bcdTag),
+                    rawHex = rawHex,
+                    encodingLabel = "Packed BCD 5-Byte",
+                    alternateKeyTag9 = altStr.takeIf { it != bcdTag }?.let { formatSmartKeyTag9(it) },
+                    sourceTableHex = sourceTableHex,
+                    isVirgin = false,
+                )
+            }
+        }
+
+        // 3. Standard Honda 4-byte ECMID (UInt32 Big-Endian -> 9-digit Key ID Tag)
+        val window4 = extractPrimary4Bytes(payload)
+        val beValue = bytesToUInt32BigEndian(window4)
+        val primaryTag = "%09d".format(beValue % 1_000_000_000L)
+
+        val altFormatted = if (window4.size == 4) {
+            val leValue = bytesToUInt32LittleEndian(window4)
+            val leTag = "%09d".format(leValue % 1_000_000_000L)
+            leTag.takeIf { it != primaryTag }?.let { formatSmartKeyTag9(it) }
+        } else {
+            null
+        }
+
         return SmartKeyEcmIdInfo(
-            formattedId = formatHex(payload),
+            keyTag9Digits = primaryTag,
+            keyTag9Formatted = formatSmartKeyTag9(primaryTag),
+            rawHex = rawHex,
+            encodingLabel = if (window4.size == 4) "ECMID 4-Byte UInt32 (Big-Endian)" else "ECMID ${window4.size}-Byte",
+            alternateKeyTag9 = altFormatted,
+            sourceTableHex = sourceTableHex,
             isVirgin = false,
         )
+    }
+
+    private fun extractPrimary4Bytes(payload: ByteArray): ByteArray {
+        if (payload.size <= 4) return payload
+        // Prefer first 4-byte block that isn't all 0x00 or all 0xFF
+        val first4 = payload.copyOfRange(0, 4)
+        val firstBlank = first4.all { (it.toInt() and 0xFF) == 0x00 } ||
+            first4.all { (it.toInt() and 0xFF) == 0xFF }
+        if (!firstBlank) return first4
+
+        for (offset in 1..(payload.size - 4)) {
+            val slice = payload.copyOfRange(offset, offset + 4)
+            val blank = slice.all { (it.toInt() and 0xFF) == 0x00 } ||
+                slice.all { (it.toInt() and 0xFF) == 0xFF }
+            if (!blank) return slice
+        }
+        return first4
+    }
+
+    private fun bytesToUInt32BigEndian(bytes: ByteArray): Long {
+        var result = 0L
+        for (b in bytes) {
+            result = (result shl 8) or (b.toInt() and 0xFF).toLong()
+        }
+        return result
+    }
+
+    private fun bytesToUInt32LittleEndian(bytes: ByteArray): Long {
+        var result = 0L
+        for (i in bytes.indices.reversed()) {
+            result = (result shl 8) or (bytes[i].toInt() and 0xFF).toLong()
+        }
+        return result
     }
 
     /**

@@ -18,6 +18,7 @@ import com.example.protocol.HondaEcmCatalog
 import com.example.protocol.HondaEcmRenewRunner
 import com.example.protocol.HondaEcuVendor
 import com.example.protocol.HondaKLineProtocol
+import com.example.protocol.HondaKeylessSpec
 import com.example.protocol.HondaLiveTelemetry
 import com.example.protocol.defaultRenewSteps
 import com.example.usb.FtdiUsbDriver
@@ -608,13 +609,78 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun selectKeylessSpec(spec: HondaKeylessSpec) {
+        if (internalState.value.ecmRenew.isRunning) return
+        internalState.value = internalState.value.copy(
+            selectedModel = spec.mappedBikeModel,
+            selectedBaudRate = spec.mappedBikeModel.defaultBaudRate,
+            statusBanner = "Profil Keyless dipilih: ${spec.modelName} (${spec.ecmPartPrefix} • ${spec.vendor.displayName})",
+            ecmRenew = internalState.value.ecmRenew.copy(
+                selectedVendor = spec.vendor,
+                selectedKeylessSpecId = spec.id,
+                detectedVendorName = spec.vendor.displayName,
+                detectedPartPrefix = spec.ecmPartPrefix,
+                readEcuModelHint = spec.modelName,
+                smartKeyReady = true,
+            ),
+        )
+    }
+
+    fun updateManualHexInput(input: String) {
+        internalState.value = internalState.value.copy(
+            ecmRenew = internalState.value.ecmRenew.copy(
+                manualHexInput = input,
+                manualHexError = null,
+            )
+        )
+    }
+
+    fun convertManualHexToKeyTag9() {
+        val raw = internalState.value.ecmRenew.manualHexInput.trim()
+        if (raw.isEmpty()) {
+            internalState.value = internalState.value.copy(
+                ecmRenew = internalState.value.ecmRenew.copy(
+                    manualHexResult = null,
+                    manualHexError = "Masukkan byte Hex ECMID terlebih dahulu (contoh: 07 5B CD 15).",
+                )
+            )
+            return
+        }
+        val decoded = HondaKLineProtocol.decodeManualHexToSmartKeyTag9(raw)
+        if (decoded == null) {
+            internalState.value = internalState.value.copy(
+                ecmRenew = internalState.value.ecmRenew.copy(
+                    manualHexResult = null,
+                    manualHexError = "Format Hex tidak valid. Gunakan minimal 4 byte hex seperti: 07 5B CD 15.",
+                )
+            )
+        } else {
+            internalState.value = internalState.value.copy(
+                ecmRenew = internalState.value.ecmRenew.copy(
+                    manualHexResult = decoded,
+                    manualHexError = null,
+                )
+            )
+        }
+    }
+
+    fun clearManualHexConversion() {
+        internalState.value = internalState.value.copy(
+            ecmRenew = internalState.value.ecmRenew.copy(
+                manualHexInput = "",
+                manualHexResult = null,
+                manualHexError = null,
+            )
+        )
+    }
+
     fun readEcmIdInRenewMenu() {
         if (internalState.value.ecmRenew.isRunning || internalState.value.ecmRenew.isReadingId) return
         val current = uiState.value
         val device = current.selectedDevice
 
         if (!ftdiDriver.isOpen() && device == null) {
-            val msg = "Pasang adapter FTDI USB OTG terlebih dahulu untuk membaca ID ECM."
+            val msg = "Pasang adapter FTDI USB OTG terlebih dahulu untuk membaca ID Tag 9 angka Smart Key dari ECM."
             internalState.value = internalState.value.copy(
                 statusBanner = msg,
                 ecmRenew = internalState.value.ecmRenew.copy(readIdMessage = msg),
@@ -639,7 +705,7 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 isBusy = true,
                 ecmRenew = internalState.value.ecmRenew.copy(
                     isReadingId = true,
-                    readIdMessage = "Membaca ROM ID ECM & status Smart Key via K-Line...",
+                    readIdMessage = "Membaca ID ROM ECM & ID Tag Smart Key 9 Angka via K-Line...",
                 ),
             )
 
@@ -664,10 +730,11 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                 needFastInit = true
             }
 
-            appendLog(HexDirection.SYS, "READ_ID", "Membaca ID ECM & Smart Key ECMID (72 05 71 00 / D0)")
+            appendLog(HexDirection.SYS, "READ_ID", "Membaca ROM ECM & ID Tag Smart Key 9 Angka (72 05 71 00 / D0..D2)")
             val outcome = renewRunner.readEcmIdentity(
                 selectedModel = internalState.value.selectedModel,
                 runFastInitIfNeeded = needFastInit,
+                selectedVendor = internalState.value.ecmRenew.selectedVendor,
             )
 
             internalState.value = internalState.value.copy(
@@ -680,12 +747,19 @@ class ScannerViewModel(application: Application) : AndroidViewModel(application)
                     readEcuIdText = outcome.ecuIdText ?: outcome.ecuRawHex,
                     ecuRawIdHex = outcome.ecuRawHex,
                     readSmartKeyEcmId = outcome.smartKeyEcmId,
+                    readSmartKeyTag9Digits = outcome.smartKeyInfo?.keyTag9Digits,
+                    readSmartKeyTag9Formatted = outcome.smartKeyInfo?.keyTag9Formatted,
+                    readSmartKeyAltTag9 = outcome.smartKeyInfo?.alternateKeyTag9,
+                    readSmartKeyEncoding = outcome.smartKeyInfo?.encodingLabel,
+                    readSmartKeySourceTable = outcome.smartKeyInfo?.sourceTableHex,
+                    readSmartKeyVendorUsed = outcome.effectiveVendor,
                     isSmartKeyVirgin = outcome.isSmartKeyVirgin,
                     readEcuStatusRawHex = outcome.statusRawHex,
-                    readEcuModelHint = outcome.familyInfo?.modelHint,
-                    detectedVendorName = outcome.familyInfo?.vendor?.displayName,
-                    detectedPartPrefix = outcome.familyInfo?.prefix,
-                    smartKeyReady = outcome.familyInfo?.supportsSmartKey,
+                    readEcuModelHint = outcome.matchedSpec?.modelName ?: outcome.familyInfo?.modelHint,
+                    detectedVendorName = outcome.effectiveVendor.displayName,
+                    detectedPartPrefix = outcome.familyInfo?.prefix ?: outcome.matchedSpec?.ecmPartPrefix,
+                    selectedKeylessSpecId = outcome.matchedSpec?.id ?: internalState.value.ecmRenew.selectedKeylessSpecId,
+                    smartKeyReady = outcome.familyInfo?.supportsSmartKey ?: true,
                     readIdTimestampMs = if (outcome.success) System.currentTimeMillis() else internalState.value.ecmRenew.readIdTimestampMs,
                     readIdMessage = outcome.summaryMessage,
                 ),

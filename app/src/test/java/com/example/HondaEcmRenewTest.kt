@@ -6,11 +6,13 @@ import com.example.protocol.HondaBikeModel
 import com.example.protocol.HondaEcmCatalog
 import com.example.protocol.HondaEcmRenewRunner
 import com.example.protocol.HondaEcuVendor
+import com.example.protocol.HondaKeylessSpecsCatalog
 import com.example.protocol.HondaKLineProtocol
 import com.example.protocol.RenewStepStatus
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -125,28 +127,53 @@ class HondaEcmRenewTest {
     }
 
     @Test
-    fun parseSmartKeyStatusDistinguishesVirginVsRegistered() {
+    fun parseSmartKeyStatusDecodes9DigitTagFromUint32BcdAsciiAndVirgin() {
         val virginFrame = HondaKLineProtocol.appendChecksum(
             byteArrayOf(0x02, 0x09, 0x71, 0xD0.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte())
         )
         val virginInfo = HondaKLineProtocol.parseEcmSmartKeyIdResponse(virginFrame)
         assertTrue(virginInfo?.isVirgin == true)
+        assertEquals("VIRGIN", virginInfo?.keyTag9Digits)
 
+        // 0x12345678 = 305419896 -> "305 419 896"
         val registeredFrame = HondaKLineProtocol.appendChecksum(
             byteArrayOf(0x02, 0x09, 0x71, 0xD0.toByte(), 0x12, 0x34, 0x56, 0x78)
         )
         val registeredInfo = HondaKLineProtocol.parseEcmSmartKeyIdResponse(registeredFrame)
         assertFalse(registeredInfo?.isVirgin == true)
-        assertEquals("12 34 56 78", registeredInfo?.formattedId)
+        assertEquals("305419896", registeredInfo?.keyTag9Digits)
+        assertEquals("305 419 896", registeredInfo?.keyTag9Formatted)
+        assertEquals("12 34 56 78", registeredInfo?.rawHex)
+
+        // 0x075BCD15 = 123456789 -> "123 456 789"
+        val manualInfo = HondaKLineProtocol.decodeManualHexToSmartKeyTag9("07 5B CD 15")
+        assertEquals("123456789", manualInfo?.keyTag9Digits)
+        assertEquals("123 456 789", manualInfo?.keyTag9Formatted)
+
+        // 5-byte BCD: 12 34 56 78 9F -> "123456789"
+        val bcdInfo = HondaKLineProtocol.decodeManualHexToSmartKeyTag9("12 34 56 78 9F")
+        assertEquals("123456789", bcdInfo?.keyTag9Digits)
+
+        // ASCII 9-digit
+        val asciiFrame = HondaKLineProtocol.appendChecksum(
+            byteArrayOf(0x02, 0x0E, 0x71, 0xD1.toByte()) + "098765432".encodeToByteArray()
+        )
+        val asciiInfo = HondaKLineProtocol.parseEcmSmartKeyIdResponse(asciiFrame)
+        assertEquals("098765432", asciiInfo?.keyTag9Digits)
+        assertEquals("098 765 432", asciiInfo?.keyTag9Formatted)
     }
 
     @Test
-    fun readEcmIdentityDecodesPartIdAndSmartKeyStatus() = runTest {
+    fun readEcmIdentityFallsBackToTableD1AndDecodes9DigitTag() = runTest {
         val idFrame = HondaKLineProtocol.appendChecksum(
             byteArrayOf(0x02, 0x0E, 0x71, 0x00) + "38770-K1Z".encodeToByteArray()
         )
-        val statusFrame = HondaKLineProtocol.appendChecksum(
-            byteArrayOf(0x02, 0x09, 0x71, 0xD0.toByte(), 0x00, 0x00, 0x00, 0x00)
+        val nackD0 = HondaKLineProtocol.appendChecksum(
+            byteArrayOf(0x02, 0x06, 0x7F, 0x71, 0x12)
+        )
+        // 0x075BCD15 = 123456789
+        val d1TagFrame = HondaKLineProtocol.appendChecksum(
+            byteArrayOf(0x02, 0x09, 0x71, 0xD1.toByte(), 0x07, 0x5B, 0xCD.toByte(), 0x15)
         )
         val ackFrame = HondaKLineProtocol.appendChecksum(byteArrayOf(0x02, 0x05, 0x00, 0xF0.toByte()))
 
@@ -157,7 +184,8 @@ class HondaEcmRenewTest {
                 val sub = req.getOrNull(3)?.toInt()?.and(0xFF)
                 when {
                     cmd == 0x71 && sub == 0x00 -> idFrame
-                    cmd == 0x71 && sub == 0xD0 -> statusFrame
+                    cmd == 0x71 && sub == 0xD0 -> nackD0
+                    cmd == 0x71 && sub == 0xD1 -> d1TagFrame
                     else -> ackFrame
                 }
             },
@@ -171,6 +199,33 @@ class HondaEcmRenewTest {
         assertTrue(outcome.success)
         assertEquals("38770-K1Z", outcome.ecuIdText)
         assertEquals("K1Z", outcome.familyInfo?.prefix)
-        assertTrue(outcome.isSmartKeyVirgin == true)
+        assertEquals(HondaEcuVendor.SHINDENGEN_PGM_FI, outcome.effectiveVendor)
+        assertEquals("123456789", outcome.smartKeyInfo?.keyTag9Digits)
+        assertEquals("123 456 789", outcome.smartKeyInfo?.keyTag9Formatted)
+        assertEquals("0xD1", outcome.smartKeyInfo?.sourceTableHex)
+        assertNotNull(outcome.matchedSpec)
+    }
+
+    @Test
+    fun keylessSpecsCatalogCoversAllKeihinAndShindengenModels() {
+        val keihinSpecs = HondaKeylessSpecsCatalog.allSpecs.filter {
+            it.vendor == HondaEcuVendor.KEIHIN_PGM_FI
+        }
+        val shindengenSpecs = HondaKeylessSpecsCatalog.allSpecs.filter {
+            it.vendor == HondaEcuVendor.SHINDENGEN_PGM_FI
+        }
+
+        assertTrue(keihinSpecs.any { it.ecmPartPrefix.contains("K59") })
+        assertTrue(keihinSpecs.any { it.ecmPartPrefix.contains("K2V") })
+        assertTrue(keihinSpecs.any { it.ecmPartPrefix.contains("K2F") })
+        assertTrue(keihinSpecs.any { it.ecmPartPrefix.contains("K1A") })
+        assertTrue(keihinSpecs.any { it.ecmPartPrefix.contains("K97") })
+
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K1Z") })
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K2S") })
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K0W") })
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K3V") })
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K0B") })
+        assertTrue(shindengenSpecs.any { it.ecmPartPrefix.contains("K77") })
     }
 }
