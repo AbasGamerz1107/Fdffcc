@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Basuni Scen OTG</string>
+    <string name="nav_connection">Koneksi</string>
+    <string name="nav_live_data">Live Data</string>
+    <string name="nav_dtc">Kode DTC</string>
+    <string name="nav_renew_ecm">Renew ECM</string>
+    <string name="nav_terminal">Monitor</string>
+
+    <string name="status_usb_disconnected">OTG / FTDI Belum Terhubung</string>
+    <string name="status_usb_ready">Adapter FTDI Siap</string>
+    <string name="status_ecu_connecting">Menghubungkan ECU...</string>
+    <string name="status_ecu_connected">ECU Honda Terhubung</string>
+
+    <string name="action_scan_usb">Pindai Perangkat USB</string>
+    <string name="action_request_permission">Beri Izin USB</string>
+    <string name="action_connect_ecu">Hubungkan ECU (Fast-Init)</string>
+    <string name="action_disconnect_ecu">Putuskan Koneksi</string>
+    <string name="action_read_dtc">Baca Kode DTC</string>
+    <string name="action_clear_dtc">Reset ECM / Hapus DTC</string>
+    <string name="action_save_snapshot">Simpan Snapshot</string>
+
+    <string name="desc_app_hero">Ilustrasi skema konektor diagnosa DLC 4-pin Honda ke adapter FTDI USB OTG</string>
+    <string name="desc_ecu_icon">Ikon status ECU</string>
+    <string name="desc_usb_icon">Ikon perangkat USB OTG</string>
+</resources>

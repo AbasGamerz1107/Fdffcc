@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FTDI USB-to-Serial Chips (Vendor ID 0x0403 = 1027) -->
+    <usb-device vendor-id="1027" product-id="24577" /> <!-- FT232R / FT245R (0x6001) -->
+    <usb-device vendor-id="1027" product-id="24592" /> <!-- FT2232 (0x6010) -->
+    <usb-device vendor-id="1027" product-id="24593" /> <!-- FT4232 (0x6011) -->
+    <usb-device vendor-id="1027" product-id="24596" /> <!-- FT232H (0x6014) -->
+    <usb-device vendor-id="1027" product-id="24597" /> <!-- FT230X / FT231X (0x6015) -->
+    <usb-device vendor-id="1027" />                    <!-- Other FTDI devices -->
+</resources>
